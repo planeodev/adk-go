@@ -123,12 +123,17 @@ func (l partList) value() attribute.Value {
 }
 
 type textPart struct {
-	Type    string `json:"type"`
-	Content string `json:"content"`
+	Type      string `json:"type"`
+	Content   string `json:"content"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 func (p textPart) value() attribute.Value {
-	return attribute.MapValue(str("type", p.Type), str("content", p.Content))
+	kvs := []attribute.KeyValue{str("type", p.Type), str("content", p.Content)}
+	if p.Truncated {
+		kvs = append(kvs, attribute.Bool("truncated", true))
+	}
+	return attribute.MapValue(kvs...)
 }
 
 type toolCallPart struct {
@@ -136,6 +141,9 @@ type toolCallPart struct {
 	ID        string  `json:"id,omitempty"`
 	Name      string  `json:"name"`
 	Arguments rawJSON `json:"arguments,omitempty"`
+	// Truncated means Arguments is a JSON string holding the start of the
+	// encoded arguments, not the arguments themselves.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 func (p toolCallPart) value() attribute.Value {
@@ -146,6 +154,9 @@ func (p toolCallPart) value() attribute.Value {
 	kvs = append(kvs, str("name", p.Name))
 	if len(p.Arguments) > 0 {
 		kvs = append(kvs, attribute.KeyValue{Key: "arguments", Value: p.Arguments.value()})
+	}
+	if p.Truncated {
+		kvs = append(kvs, attribute.Bool("truncated", true))
 	}
 	return attribute.MapValue(kvs...)
 }
@@ -191,6 +202,9 @@ type toolResponsePart struct {
 	ID       string  `json:"id,omitempty"`
 	Name     string  `json:"name,omitempty"`
 	Response rawJSON `json:"response"`
+	// Truncated means Response is a JSON string holding the start of the
+	// encoded response, not the response itself.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 func (p toolResponsePart) value() attribute.Value {
@@ -202,6 +216,9 @@ func (p toolResponsePart) value() attribute.Value {
 		kvs = append(kvs, str("name", p.Name))
 	}
 	kvs = append(kvs, attribute.KeyValue{Key: "response", Value: p.Response.value()})
+	if p.Truncated {
+		kvs = append(kvs, attribute.Bool("truncated", true))
+	}
 	return attribute.MapValue(kvs...)
 }
 
@@ -310,6 +327,16 @@ func spanContentAttributes(content []contentAttr) []attribute.KeyValue {
 		if err != nil {
 			// Unreachable.
 			continue
+		}
+		if len(encoded) > maxContentAttributeBytes {
+			// Planeo carry: cut the largest input payloads instead of dropping
+			// the whole attribute (google/adk-go#2908, #2909).
+			if trimmed, ok := trimContent(c.key, c.value, maxContentAttributeBytes); ok {
+				c.value = trimmed
+				if encoded, err = json.Marshal(c.value); err != nil {
+					continue
+				}
+			}
 		}
 		if len(encoded) > maxContentAttributeBytes {
 			otel.Handle(fmt.Errorf("adk: telemetry: leaving %s off the span: its JSON encoding is %d bytes, over the %d-byte limit", c.key, len(encoded), maxContentAttributeBytes))
